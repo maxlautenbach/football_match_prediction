@@ -269,10 +269,29 @@ def upload_predictions_to_platform(results_df: pd.DataFrame, auto_submit: bool =
             
             # Wait for login to complete
             print("Waiting for login to complete...")
-            WebDriverWait(driver, 15).until(
-                lambda d: "login" not in d.current_url.lower() or d.find_elements(By.ID, "tippabgabeSpiele")
-            )
-            
+            try:
+                WebDriverWait(driver, 15).until(
+                    lambda d: "login" not in d.current_url.lower() or d.find_elements(By.ID, "tippabgabeSpiele")
+                )
+            except TimeoutException as e:
+                # Surface *why* login did not complete (bad credentials, captcha,
+                # changed markup, bot block) instead of an empty TimeoutException.
+                import tempfile
+                shot = Path(tempfile.gettempdir()) / "kicktipp_login_timeout.png"
+                try:
+                    driver.save_screenshot(str(shot))
+                except Exception:
+                    shot = None
+                try:
+                    body = driver.find_element(By.TAG_NAME, "body").text[:500].replace("\n", " | ")
+                except Exception:
+                    body = "<unreadable>"
+                raise RuntimeError(
+                    f"Kicktipp login did not complete within 15s. "
+                    f"url={driver.current_url!r} title={driver.title!r} "
+                    f"screenshot={shot} page_text={body!r}"
+                ) from e
+
             import time
             time.sleep(2)  # Wait for page to fully load after login
             
