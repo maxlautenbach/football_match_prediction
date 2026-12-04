@@ -1,7 +1,7 @@
 """
 Prediction script for next matchday
 Uses Delta-Logic Option A to update data before making predictions
-Optionally uploads predictions to betting platform
+Tips are entered into Kicktipp by hand
 """
 
 import pickle
@@ -185,9 +185,7 @@ def main():
     """
     Main prediction function (does not save CSV by default).
     """
-    results_df = generate_predictions(save_csv=False, verbose=True)
-    print(f"\nTo upload predictions, run:")
-    print(f"  uv run python scripts/upload_predictions.py")
+    generate_predictions(save_csv=False, verbose=True)
 
 
 if __name__ == "__main__":

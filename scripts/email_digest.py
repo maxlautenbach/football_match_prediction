@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import html
 from typing import Any, Optional
 
@@ -42,6 +43,20 @@ def _esc(value: Any) -> str:
     return html.escape(str(value) if value is not None else "")
 
 
+_WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+
+
+def _fmt_kickoff(value: datetime.datetime) -> str:
+    return f"{_WEEKDAYS[value.weekday()]} {value.strftime('%d.%m. %H:%M')}"
+
+
+def _manual_tip_line(first_kickoff: Optional[datetime.datetime]) -> str:
+    line = "Bitte von Hand in Kicktipp eintragen"
+    if first_kickoff is not None:
+        line += f" — erster Anpfiff: {_fmt_kickoff(first_kickoff)}"
+    return line + "."
+
+
 def build_digest_subject(
     *,
     performance: Optional[dict[str, Any]] = None,
@@ -49,8 +64,12 @@ def build_digest_subject(
     startup: bool = False,
     deferred: bool = False,
     defer_info: Optional[dict[str, Any]] = None,
+    first_kickoff: Optional[datetime.datetime] = None,
+    reminder: bool = False,
 ) -> str:
     prefix = "Startup · " if startup else ""
+    if reminder:
+        prefix = "Erinnerung · "
     parts: list[str] = []
     if deferred:
         md = (defer_info or {}).get("matchday")
@@ -66,7 +85,10 @@ def build_digest_subject(
         parts.append(f"ST {md}: {pts} Pts (E={exp}, z={z})")
     if tips_df is not None and len(tips_df) > 0:
         tip_md = int(tips_df["Matchday"].iloc[0])
-        parts.append(f"Tipps ST {tip_md}")
+        todo = f"Selbst tippen: ST {tip_md}"
+        if first_kickoff is not None:
+            todo += f" bis {_fmt_kickoff(first_kickoff)}"
+        parts.insert(0, todo)
     if not parts:
         parts.append("Prediction Job")
     return f"[Kicktipp] {prefix}{' · '.join(parts)}"
@@ -79,7 +101,7 @@ def _defer_lines(defer_info: Optional[dict[str, Any]], next_job: Optional[str]) 
     until = info.get("until") or next_job
     lines = [
         "Tipp übersprungen — Spieltag noch nicht zu Ende.",
-        "Kein Upload, keine neuen Tipps. Nächster Lauf nach echtem Spieltag-Ende (+3h).",
+        "Keine neuen Tipps. Nächster Lauf nach echtem Spieltag-Ende (+3h).",
     ]
     if md is not None:
         extra = f"Spieltag {md}"
@@ -100,10 +122,18 @@ def build_digest_text(
     ops_footer: Optional[str] = None,
     deferred: bool = False,
     defer_info: Optional[dict[str, Any]] = None,
+    tip_url: Optional[str] = None,
+    first_kickoff: Optional[datetime.datetime] = None,
 ) -> str:
     lines: list[str] = []
     lines.append("Football Match Prediction — Digest")
     lines.append("=" * 48)
+
+    if tips_df is not None and len(tips_df) > 0:
+        lines.append("")
+        lines.append(_manual_tip_line(first_kickoff))
+        if tip_url:
+            lines.append(tip_url)
 
     if deferred:
         lines.append("")
@@ -205,6 +235,8 @@ def build_digest_html(
     ops_footer: Optional[str] = None,
     deferred: bool = False,
     defer_info: Optional[dict[str, Any]] = None,
+    tip_url: Optional[str] = None,
+    first_kickoff: Optional[datetime.datetime] = None,
 ) -> str:
     sections: list[str] = []
     header_title = "Startup — verschoben" if deferred else "Matchday Digest"
@@ -228,19 +260,39 @@ def build_digest_html(
 """
     )
 
+    if tips_df is not None and len(tips_df) > 0:
+        button = ""
+        if tip_url:
+            button = (
+                f'<div style="margin-top:10px;"><a href="{_esc(tip_url)}" '
+                'style="display:inline-block;padding:10px 16px;border-radius:6px;'
+                'background:#0f172a;color:#f8fafc;font-weight:600;text-decoration:none;">'
+                "Zur Tippabgabe</a></div>"
+            )
+        sections.append(
+            f"""
+<tr><td style="padding:20px 24px 4px 24px;">
+  <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:14px 16px;">
+    <div style="font-size:14px;font-weight:600;color:#78350f;">{_esc(_manual_tip_line(first_kickoff))}</div>
+    {button}
+  </div>
+</td></tr>
+"""
+        )
+
     if deferred:
         info = defer_info or {}
         md = info.get("matchday")
         remaining = info.get("remaining_matches")
         until = info.get("until") or next_job or "—"
-        detail = "Spieltag läuft noch — kein Tipp/Upload in diesem Lauf."
+        detail = "Spieltag läuft noch — keine neuen Tipps in diesem Lauf."
         if md is not None and remaining is not None:
             detail = (
                 f"Spieltag {md} läuft noch ({remaining} offene Spiele) — "
-                "kein Tipp/Upload in diesem Lauf."
+                "keine neuen Tipps in diesem Lauf."
             )
         elif md is not None:
-            detail = f"Spieltag {md} läuft noch — kein Tipp/Upload in diesem Lauf."
+            detail = f"Spieltag {md} läuft noch — keine neuen Tipps in diesem Lauf."
         sections.append(
             f"""
 <tr><td style="padding:20px 24px 8px 24px;">

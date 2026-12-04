@@ -36,6 +36,7 @@ DATA_DIR = BASE_DIR / "data"
 # Kicktipp tips are BL1 only — schedule off that league's kickoffs.
 TIP_LEAGUE = "bl1"
 MATCHDAY_END_BUFFER = datetime.timedelta(hours=3)
+DEFAULT_REMINDER_HOURS = 24.0
 
 def _is_scheduler_debug() -> bool:
     """True if SCHEDULER_DEBUG env is set (e.g. for startup job debugging)."""
@@ -381,6 +382,67 @@ def _load_season_match_df(season: int) -> Optional[pd.DataFrame]:
     return pd.DataFrame(pickle.load(open(pickle_file, "rb")))
 
 
+def _first_kickoff(tips_df: Optional[pd.DataFrame]) -> Optional[datetime.datetime]:
+    """First BL1 kickoff of the tipped matchday (the deadline for manual tipping)."""
+    if tips_df is None or len(tips_df) == 0:
+        return None
+    season = int(tips_df["Season"].iloc[0])
+    matchday = int(tips_df["Matchday"].iloc[0])
+    match_df = _load_season_match_df(season)
+    if match_df is None:
+        return None
+    subset = match_df[
+        (match_df["matchDay"] == matchday)
+        & (match_df["season"] == season)
+        & (match_df["status"] == "future")
+    ]
+    subset = subset[_league_mask(subset)]
+    if len(subset) == 0:
+        return None
+    return _to_datetime(subset["date"].min())
+
+
+def reminder_time(
+    first_kickoff: Optional[datetime.datetime],
+    current_date: datetime.datetime,
+    hours_before: float,
+) -> Optional[datetime.datetime]:
+    """
+    When to send the "please tip" reminder, or None if no reminder is due
+    (disabled, unknown kickoff, or the digest already went out inside the window).
+    """
+    if first_kickoff is None or hours_before <= 0:
+        return None
+    when = first_kickoff - datetime.timedelta(hours=hours_before)
+    return when if when > current_date else None
+
+
+def _reminder_hours() -> float:
+    raw = os.getenv("REMINDER_HOURS_BEFORE", "").strip()
+    try:
+        return float(raw) if raw else DEFAULT_REMINDER_HOURS
+    except ValueError:
+        print(f"WARNING: invalid REMINDER_HOURS_BEFORE={raw!r}, using default")
+        return DEFAULT_REMINDER_HOURS
+
+
+def _tip_url() -> Optional[str]:
+    import dotenv
+
+    dotenv.load_dotenv()
+    return os.getenv("LINK-TIPPABGABE") or None
+
+
+def send_reminder(tips_df: pd.DataFrame, first_kickoff: datetime.datetime) -> bool:
+    """Mail the tips again shortly before the matchday starts."""
+    kwargs: dict[str, Any] = {"tips_df": tips_df}
+    manual = {"tip_url": _tip_url(), "first_kickoff": first_kickoff}
+    subject = build_digest_subject(**kwargs, reminder=True, first_kickoff=first_kickoff)
+    text_body = build_digest_text(**kwargs, **manual)
+    html_body = build_digest_html(**kwargs, **manual)
+    return send_email(subject, text_body, html_body=html_body)
+
+
 def _build_and_send_digest(
     *,
     logs: str,
@@ -404,8 +466,11 @@ def _build_and_send_digest(
         startup=startup,
         deferred=deferred,
         defer_info=info if deferred else None,
+        first_kickoff=_first_kickoff(tips_df),
     )
+    manual = {"tip_url": _tip_url(), "first_kickoff": _first_kickoff(tips_df)}
     text_body = build_digest_text(
+        **manual,
         performance=performance,
         season_stand=season_stand,
         tips_df=tips_df,
@@ -415,6 +480,7 @@ def _build_and_send_digest(
         defer_info=info if deferred else None,
     )
     html_body = build_digest_html(
+        **manual,
         performance=performance,
         season_stand=season_stand,
         tips_df=tips_df,
@@ -428,10 +494,12 @@ def _build_and_send_digest(
 
 def run_prediction_job() -> dict[str, Any]:
     """
-    Run prediction, archive tips, upload, and score previous matchday.
+    Run prediction, archive tips, and score previous matchday.
+
+    Tips are not submitted automatically: the digest mail asks to enter them by hand.
 
     If the next tip target is an in-progress matchday and we are still before that
-    matchday's real end (+3h), skip tip/upload/mail and only reschedule.
+    matchday's real end (+3h), skip tips/mail and only reschedule.
 
     Returns:
         dict with logs, next_job_datetime, tips_df, performance, season_stand, deferred
@@ -441,7 +509,6 @@ def run_prediction_job() -> dict[str, Any]:
 
     from eval.matchday_report import find_previous_scorable_matchday, season_standing
     from predict import generate_predictions
-    from upload_predictions import upload_predictions_to_platform
 
     logs: list[str] = []
     logs.append("=" * 60)
@@ -471,7 +538,7 @@ def run_prediction_job() -> dict[str, Any]:
             logs.append(f"WARNING: BL1 fixture sync failed: {e}")
             logs.append("")
 
-    # Early-fire guard: in-progress matchday → reschedule to real end, no tip/upload.
+    # Early-fire guard: in-progress matchday → reschedule to real end, no tips.
     defer_info: Optional[dict[str, Any]] = None
     try:
         now = datetime.datetime.now()
@@ -497,7 +564,7 @@ def run_prediction_job() -> dict[str, Any]:
                 msg = (
                     f"DEFER: Spieltag {md} still in progress "
                     f"({remaining} future matches left). "
-                    f"Skipping tip/upload until {until_s}"
+                    f"Skipping tips until {until_s}"
                 )
                 logs.append(msg)
                 print(msg)
@@ -580,37 +647,6 @@ def run_prediction_job() -> dict[str, Any]:
             except Exception as e:
                 logs.append(f"WARNING: matchday scoring failed: {e}")
                 print(f"WARNING: matchday scoring failed: {e}")
-
-    logs.append("")
-    logs.append("-" * 60)
-    logs.append("Uploading predictions to Kicktipp...")
-    logs.append("-" * 60)
-
-    if results_df is not None and len(results_df) > 0:
-        try:
-            stdout_capture = io.StringIO()
-            stderr_capture = io.StringIO()
-            with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
-                upload_predictions_to_platform(results_df, auto_submit=True)
-            stdout_output = stdout_capture.getvalue()
-            stderr_output = stderr_capture.getvalue()
-            logs.append(stdout_output)
-            print(stdout_output)
-            if stderr_output:
-                logs.append("STDERR:")
-                logs.append(stderr_output)
-                print("STDERR:", stderr_output)
-        except Exception as e:
-            error_msg = f"ERROR uploading predictions: {e}"
-            logs.append(error_msg)
-            print(error_msg)
-            import traceback
-
-            tb = traceback.format_exc()
-            logs.append(tb)
-            print(tb)
-    else:
-        logs.append("Skipping upload: no predictions available")
 
     logs.append("")
     logs.append("=" * 60)
@@ -826,6 +862,23 @@ class PredictionScheduler:
         )
         if not email_sent:
             print("WARNING: Email could not be sent. Check SMTP configuration.")
+        self.schedule_reminder(tips_df)
+
+    def schedule_reminder(self, tips_df: Optional[pd.DataFrame]):
+        """Schedule the "please tip" reminder before the first kickoff."""
+        kickoff = _first_kickoff(tips_df)
+        when = reminder_time(kickoff, datetime.datetime.now(), _reminder_hours())
+        if when is None:
+            return
+        self.scheduler.add_job(
+            send_reminder,
+            trigger=DateTrigger(run_date=when),
+            args=[tips_df, kickoff],
+            id="tip_reminder",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+        print(f"Scheduled tip reminder for: {when.strftime('%Y-%m-%d %H:%M:%S')}")
 
     def schedule_job(self, job_datetime: datetime.datetime):
         """
@@ -853,7 +906,7 @@ class PredictionScheduler:
         print(f"Scheduled prediction job for: {job_datetime.strftime('%Y-%m-%d %H:%M:%S')}")
     
     def run_startup_test_job(self):
-        """Run tip+upload once on startup, then schedule the next matchday job."""
+        """Run the tip job once on startup, then schedule the next matchday job."""
         os.environ["SCHEDULER_DEBUG"] = "1"
         print(f"\n{'='*60}")
         print("Running startup job... (SCHEDULER_DEBUG=1 for scheduling details)")
@@ -901,6 +954,8 @@ class PredictionScheduler:
         )
         if not email_sent:
             print("WARNING: Email could not be sent. Check SMTP configuration.")
+
+        self.schedule_reminder(tips_df)
 
         print("\nStartup job completed!" + (" (deferred)" if deferred else ""))
 

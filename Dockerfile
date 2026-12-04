@@ -1,19 +1,10 @@
-# Use Selenium Standalone Chrome as base - already includes Chrome, ChromeDriver and all dependencies
-FROM selenium/standalone-chrome:latest
+FROM python:3.11-slim
 
-# Install Python 3.11 and pip
-USER root
-RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    python3.11 \
-    python3.11-dev \
-    python3.11-venv \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN ln -sf /usr/bin/python3.11 /usr/bin/python && \
-    ln -sf /usr/bin/python3.11 /usr/bin/python3
-
-RUN python3.11 -m ensurepip --upgrade
-RUN python3.11 -m pip install --no-cache-dir uv
+RUN pip install --no-cache-dir uv
 
 WORKDIR /app
 

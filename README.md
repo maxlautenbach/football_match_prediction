@@ -8,7 +8,7 @@ Kicktipp-oriented Bundesliga prediction with CatBoost Poisson and Dixon-Coles mo
 uv sync
 ```
 
-Create a `.env` for Kicktipp upload / scheduler email (see below).
+Create a `.env` for the scheduler email (see below).
 
 ## Season holdout
 
@@ -75,13 +75,14 @@ uv run python scripts/promote_run.py --model-uri 'models:/kicktipp-poisson-blend
 uv run python scripts/promote_run.py --run-id <RUN_ID> --backup
 ```
 
-## Predict / upload
+## Predict
 
 ```zsh
 uv run python scripts/predict.py
-uv run python scripts/upload_predictions.py          # fill only
-uv run python scripts/upload_predictions.py --submit # fill + submit
 ```
+
+Tips are entered into Kicktipp **by hand**. There is no automatic submission: the Kicktipp
+login runs a security check that blocks automated programs.
 
 ## Scheduler
 
@@ -128,8 +129,6 @@ evaluation.py        # thin wrapper → eval.compare
 Copy `.env.example` → `.env` locally. On CapRover, set the same keys as app env vars (do not bake `.env` into the image).
 
 ```env
-EMAIL=...
-PASSWORT=...
 LINK-TIPPABGABE=https://www.kicktipp.de/.../tippabgabe
 EMAIL_RECEIVER=...
 SMTP_SERVER=smtp.gmail.com
@@ -138,20 +137,23 @@ SMTP_USER=...
 SMTP_PASSWORD=...
 ```
 
-After each tip job the scheduler sends an HTML digest (tips for the next matchday plus
+After each tip job the scheduler sends an HTML digest (tips to enter by hand, with the first
+kickoff and the `LINK-TIPPABGABE` link, plus
 performance for the previous archived matchday: Kicktipp points, expected points, Δ, z-score).
+A reminder with the same tips follows `REMINDER_HOURS_BEFORE` hours (default 24, `0` disables)
+before the first kickoff. Scoring assumes the mailed tips were entered unchanged.
 Tips are stored under `data/tips/` — keep that directory on the persistent `data` volume.
 
 ## CapRover deploy
 
-Production image runs `run_scheduler.py` (predict + Kicktipp upload on schedule). Image includes:
+Production image runs `run_scheduler.py` (predict + tip mails on schedule). Image includes:
 
 - `artifacts/` — current production bundle (`poisson_blend`)
 - `data/` — match pickles (incl. season 2026)
 - `models/` — required to load the bundle
 
 ```zsh
-# 1) CapRover app env: EMAIL, PASSWORT, LINK-TIPPABGABE (+ optional SMTP_*)
+# 1) CapRover app env: LINK-TIPPABGABE, EMAIL_RECEIVER, SMTP_*
 # 2) Optional persistent dirs: /app/data and /app/artifacts
 #    (entrypoint seeds them from the image if empty)
 
@@ -161,6 +163,6 @@ Production image runs `run_scheduler.py` (predict + Kicktipp upload on schedule)
 
 `deploy.sh` builds a tarball (excludes `.env`, MLflow, backups) and runs `caprover deploy`.
 
-On boot the scheduler refreshes the current season delta, runs one tip+upload job
+On boot the scheduler refreshes the current season delta, runs one tip job
 (unless `SCHEDULER_SKIP_STARTUP_JOB=1`), then waits for the next matchday (+3h after
 the last kickoff).
